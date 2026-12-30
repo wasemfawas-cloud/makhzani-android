@@ -59,12 +59,34 @@ jobs:
           export ORG_GRADLE_PROJECT_KEY_ALIAS=makhzani
           export ORG_GRADLE_PROJECT_KEY_PASSWORD="$ORG_GRADLE_PROJECT_KEYSTORE_PASSWORD"
           trap 'rm -f "$ORG_GRADLE_PROJECT_KEYSTORE_FILE"' EXIT
-          printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$ORG_GRADLE_PROJECT_KEYSTORE_FILE"
-          actual=$(keytool -exportcert -alias makhzani -storetype PKCS12 -keystore "$ORG_GRADLE_PROJECT_KEYSTORE_FILE" -storepass:env ORG_GRADLE_PROJECT_KEYSTORE_PASSWORD | sha256sum | cut -d ' ' -f1)
+          # Never print secret values. Accept whitespace introduced by text editors.
+          clean_b64=$(printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]')
+          if [[ ${#clean_b64} -ne 4624 ]]; then
+            echo '::error::SIGNING_KEYSTORE_BASE64 length is incorrect. Copy the complete original file (4624 characters).'
+            exit 1
+          fi
+          if ! printf '%s' "$clean_b64" | base64 --decode > "$ORG_GRADLE_PROJECT_KEYSTORE_FILE"; then
+            echo '::error::SIGNING_KEYSTORE_BASE64 is not valid Base64.'
+            exit 1
+          fi
+          unset clean_b64
+          if [[ $(wc -c < "$ORG_GRADLE_PROJECT_KEYSTORE_FILE") -ne 3468 ]]; then
+            echo '::error::Decoded signing file has incorrect size.'
+            exit 1
+          fi
+          echo 'Signing file decoded successfully.'
+          cert_file=$(mktemp "$RUNNER_TEMP/makhzani-cert.XXXXXX")
+          trap 'rm -f "$ORG_GRADLE_PROJECT_KEYSTORE_FILE" "$cert_file"' EXIT
+          if ! keytool -exportcert -alias makhzani -storetype PKCS12 -keystore "$ORG_GRADLE_PROJECT_KEYSTORE_FILE" -storepass:env ORG_GRADLE_PROJECT_KEYSTORE_PASSWORD -file "$cert_file" >/dev/null 2>&1; then
+            echo '::error::Cannot open the signing file or read the makhzani alias. Check KEYSTORE_PASSWORD and the original Base64 file.'
+            exit 1
+          fi
+          actual=$(sha256sum "$cert_file" | cut -d ' ' -f1)
           if [[ "$actual" != "$EXPECTED_CERT_SHA256" ]]; then
             echo '::error::Signing certificate changed. Refusing to build.'
             exit 1
           fi
+          echo 'Signing certificate verified. Starting Gradle build.'
           case "$BUILD_EDITION" in
             SHOP) gradle --no-daemon :app:assembleShopRelease ;;
             MANAGER) gradle --no-daemon :app:assembleManagerRelease ;;
@@ -106,4 +128,3 @@ jobs:
           name: Makhzani-MANAGER
           path: signed-apks/Makhzani-MANAGER.apk
           if-no-files-found: error
-
