@@ -1,39 +1,109 @@
-name: Build Makhzani APK
+name: Build Makhzani SHOP and MANAGER
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
+    inputs:
+      edition:
+        description: Choose app edition
+        required: true
+        default: MANAGER
+        type: choice
+        options:
+          - SHOP
+          - MANAGER
+          - BOTH
+
+permissions:
+  contents: read
+
+env:
+  BUILD_EDITION: ${{ inputs.edition }}
+  PROJECT_ZIP: Makhzani-Android-Project-v48-UNIFIED.zip
+  EXPECTED_CERT_SHA256: 3b3fb8efa7514b9940b5c5eeaad25a237865275ac7866cd8633b5f64b7196bba
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Extract project
+        run: unzip -o "$PROJECT_ZIP" -d extracted
+
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Extract project
+      - name: Build signed release only
+        working-directory: extracted/m4
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          ORG_GRADLE_PROJECT_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        shell: bash
         run: |
-          unzip -o Makhzani-Android-Project-v44-ALL-REPORT-DATES.zip -d extracted
+          set -euo pipefail
+          if [[ -z "$SIGNING_KEYSTORE_BASE64" || -z "$ORG_GRADLE_PROJECT_KEYSTORE_PASSWORD" ]]; then
+            echo '::error::Missing signing secrets. No debug APK will be built.'
+            exit 1
+          fi
+          umask 077
+          export ORG_GRADLE_PROJECT_KEYSTORE_FILE="$RUNNER_TEMP/makhzani-signing.p12"
+          export ORG_GRADLE_PROJECT_KEY_ALIAS=makhzani
+          export ORG_GRADLE_PROJECT_KEY_PASSWORD="$ORG_GRADLE_PROJECT_KEYSTORE_PASSWORD"
+          trap 'rm -f "$ORG_GRADLE_PROJECT_KEYSTORE_FILE"' EXIT
+          printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$ORG_GRADLE_PROJECT_KEYSTORE_FILE"
+          actual=$(keytool -exportcert -alias makhzani -storetype PKCS12 -keystore "$ORG_GRADLE_PROJECT_KEYSTORE_FILE" -storepass:env ORG_GRADLE_PROJECT_KEYSTORE_PASSWORD | sha256sum | cut -d ' ' -f1)
+          if [[ "$actual" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo '::error::Signing certificate changed. Refusing to build.'
+            exit 1
+          fi
+          case "$BUILD_EDITION" in
+            SHOP) gradle --no-daemon :app:assembleShopRelease ;;
+            MANAGER) gradle --no-daemon :app:assembleManagerRelease ;;
+            BOTH) gradle --no-daemon :app:assembleShopRelease :app:assembleManagerRelease ;;
+            *) exit 1 ;;
+          esac
 
-      - name: Build APK
-        run: gradle -p extracted/m4 assembleDebug
+      - name: Verify APK certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          SIGNER=$(find "${ANDROID_HOME:?}/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          test -n "$SIGNER"
+          mkdir -p signed-apks
+          for edition in shop manager; do
+            if [[ "$BUILD_EDITION" != BOTH && "$BUILD_EDITION" != "${edition^^}" ]]; then
+              continue
+            fi
+            APK="extracted/m4/app/build/outputs/apk/$edition/release/app-$edition-release.apk"
+            test -f "$APK"
+            result=$("$SIGNER" verify --print-certs "$APK")
+            actual=$(printf '%s\n' "$result" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            [[ "$actual" == "$EXPECTED_CERT_SHA256" ]] || { echo '::error::APK certificate mismatch'; exit 1; }
+            cp "$APK" "signed-apks/Makhzani-${edition^^}.apk"
+          done
 
-      - name: Upload APK
+      - name: Upload SHOP APK
+        if: ${{ inputs.edition == 'SHOP' || inputs.edition == 'BOTH' }}
         uses: actions/upload-artifact@v4
         with:
-          name: Makhzani-APK
-          path:  extracted/m4/app/build/outputs/apk/debug/app-debug.apk
+          name: Makhzani-SHOP
+          path: signed-apks/Makhzani-SHOP.apk
+          if-no-files-found: error
+
+      - name: Upload MANAGER APK
+        if: ${{ inputs.edition == 'MANAGER' || inputs.edition == 'BOTH' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Makhzani-MANAGER
+          path: signed-apks/Makhzani-MANAGER.apk
+          if-no-files-found: error
+
