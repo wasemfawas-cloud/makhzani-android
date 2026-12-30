@@ -108,8 +108,19 @@ jobs:
             APK="extracted/m4/app/build/outputs/apk/$edition/release/app-$edition-release.apk"
             test -f "$APK"
             result=$("$SIGNER" verify --print-certs "$APK")
-            actual=$(printf '%s\n' "$result" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-            [[ "$actual" == "$EXPECTED_CERT_SHA256" ]] || { echo '::error::APK certificate mismatch'; exit 1; }
+            # Support both legacy and new scheme-specific apksigner output.
+            # Verify all reported signer certificate hashes, not public-key hashes.
+            actual=$(printf '%s\n' "$result" | sed -nE 's/^[[:space:]]*.*[Ss]igner[^[:cntrl:]]*certificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f]{64})[[:space:]]*$/\1/p' | tr 'A-F' 'a-f' | sort -u)
+            if [[ "$actual" != "$EXPECTED_CERT_SHA256" ]]; then
+              if [[ -z "$actual" ]]; then
+                echo '::error::Could not read certificate SHA-256 from apksigner output.'
+              else
+                echo "::error::APK certificate mismatch. Expected $EXPECTED_CERT_SHA256; found $actual"
+              fi
+              printf '%s\n' "$result"
+              exit 1
+            fi
+            echo "Verified $edition APK certificate: $actual"
             cp "$APK" "signed-apks/Makhzani-${edition^^}.apk"
           done
 
