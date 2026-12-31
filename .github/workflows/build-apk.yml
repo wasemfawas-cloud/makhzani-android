@@ -18,7 +18,7 @@ permissions:
 
 env:
   BUILD_EDITION: ${{ inputs.edition }}
-  PROJECT_ZIP: Makhzani-Android-Project-v50-FINANCIAL-REPORTS.zip
+  PROJECT_ZIP: Makhzani-Android-Project-v51-AUTO-PRICE.zip
   EXPECTED_CERT_SHA256: 3b3fb8efa7514b9940b5c5eeaad25a237865275ac7866cd8633b5f64b7196bba
 
 jobs:
