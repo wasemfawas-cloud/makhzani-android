@@ -18,7 +18,7 @@ permissions:
 
 env:
   BUILD_EDITION: ${{ inputs.edition }}
-  PROJECT_ZIP: Makhzani-Android-Project-v57-SMART-DASHBOARD.zip
+  PROJECT_ZIP: Makhzani-Android-Project-v60-MINIMAL-UX.zip
   EXPECTED_CERT_SHA256: 3b3fb8efa7514b9940b5c5eeaad25a237865275ac7866cd8633b5f64b7196bba
 
 jobs:
